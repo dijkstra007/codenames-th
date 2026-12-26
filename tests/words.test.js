@@ -7,6 +7,7 @@ import {
   WORD_PAIRS,
   englishFor,
   spokenLabel,
+  wordParts,
 } from '../words.js';
 
 describe('word bank glosses', () => {
@@ -31,6 +32,12 @@ describe('word bank glosses', () => {
     assert.equal(englishFor('ชา'), 'Tea');
     assert.equal(englishFor('ขา'), 'Leg');
     assert.notEqual(englishFor('ชา'), englishFor('ขา'));
+  });
+
+  it('splits long words without changing them', () => {
+    for (const word of THAI_WORDS) assert.equal(wordParts(word).join(''), word);
+    assert.deepEqual(wordParts('ช็อกโกแลต'), ['ช็อก', 'โกแลต']);
+    assert.deepEqual(wordParts('แมว'), ['แมว']);
   });
 
   it('omits a gloss for unknown Thai text', () => {

@@ -16,6 +16,19 @@ export class ShareError extends Error {
   }
 }
 
+/**
+ * Four-digit number both screens show, so players can see that the spymaster
+ * holds the key for this board. Made from the words only: it says nothing
+ * about the colors.
+ */
+export function gameNumber(words) {
+  let h = 0x811c9dc5;
+  for (const ch of words.join('|')) {
+    h = Math.imul(h ^ ch.codePointAt(0), 0x01000193) >>> 0;
+  }
+  return String(1000 + (h % 9000));
+}
+
 function bytesToBinary(bytes) {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
