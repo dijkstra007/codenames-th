@@ -1,5 +1,5 @@
-import { COLOR_ARIA, COLOR_MARK, countKey } from './game.js';
-import { decodeGame, extractCode } from './share.js';
+import { COLOR_ARIA, COLOR_MARK, countKey } from './game.js?v=play-1';
+import { decodeGame, extractCode, gameNumber } from './share.js?v=play-1';
 import {
   clearMasked,
   clearSavedMasked,
@@ -9,7 +9,7 @@ import {
   saveMasked,
   toggleMasked,
 } from './spy-mask.js?v=spy-tap-3';
-import { appendWordStack } from './word-ui.js';
+import { appendWordStack, applyGloss, loadGloss } from './word-ui.js?v=play-1';
 
 const $importScreen = document.getElementById('importScreen');
 const $importError  = document.getElementById('importError');
@@ -22,6 +22,8 @@ const $spyControls  = document.getElementById('spyControls');
 const $changeBtn    = document.getElementById('changeCodeBtn');
 const $clearMaskBtn = document.getElementById('clearMaskBtn');
 const $spySub       = document.getElementById('spySub');
+const $gameNo       = document.getElementById('spyGameNo');
+const $glossBtn     = document.getElementById('glossBtn');
 
 let currentCode = '';
 let currentGame = null;
@@ -128,6 +130,8 @@ function showGame(game, code) {
   $spyWarn.hidden = false;
   $spyMain.hidden = false;
   $spyControls.hidden = false;
+  $gameNo.textContent = 'เกม #' + gameNumber(game.words);
+  $gameNo.hidden = false;
   render(game);
 }
 
@@ -139,6 +143,7 @@ function showImport(errMsg) {
   $spyWarn.hidden = true;
   $spyMain.hidden = true;
   $spyControls.hidden = true;
+  $gameNo.hidden = true;
   $spySub.textContent = 'หน้าสำหรับสายลับ';
   $importError.textContent = errMsg || '';
   setTimeout(() => $codeInput.focus(), 50);
@@ -160,6 +165,13 @@ function tryLoadFromCode(rawInput) {
 }
 
 refreshStorage();
+
+let gloss = loadGloss();
+applyGloss(gloss, $glossBtn);
+$glossBtn.addEventListener('click', () => {
+  gloss = !gloss;
+  applyGloss(gloss, $glossBtn);
+});
 
 const initial = codeFromLocation();
 if (initial) tryLoadFromCode(initial);

@@ -1,5 +1,5 @@
-import { THAI_WORDS, spokenLabel } from './words.js';
-import { appendWordStack } from './word-ui.js';
+import { THAI_WORDS, spokenLabel } from './words.js?v=play-1';
+import { appendWordStack, applyGloss, loadGloss } from './word-ui.js?v=play-1';
 import {
   COLOR_ARIA,
   COLOR_MARK,
@@ -7,13 +7,18 @@ import {
   canUndo,
   countRemaining,
   createBoard,
-  otherTeam,
+  endReason,
+  guessesLeft,
+  parseSavedGame,
+  serializeGame,
+  switchTurn,
   undoReveal,
-} from './game.js';
+} from './game.js?v=play-1';
 import { encodeQr, qrToSvg } from './qr.js';
-import { buildShareLink, encodeGame } from './share.js';
+import { buildShareLink, encodeGame, gameNumber } from './share.js?v=play-1';
 
 const STRICT_KEY = 'codenames-th-strict';
+const GAME_KEY = 'codenames-th-game';
 
 function loadStrict() {
   try {
@@ -29,6 +34,16 @@ function saveStrict(on) {
   try { localStorage.setItem(STRICT_KEY, on ? '1' : '0'); } catch { /* ignore */ }
 }
 
+function loadGame() {
+  try { return parseSavedGame(localStorage.getItem(GAME_KEY)); } catch { return null; }
+}
+
+/** Keep the game on this device so a refresh or a closed tab does not lose it. */
+function saveGame() {
+  const clue = { text: $clueInput.value, number: $guessesInput.value };
+  try { localStorage.setItem(GAME_KEY, serializeGame(state, clue)); } catch { /* ignore */ }
+}
+
 function prefersReducedMotion() {
   return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }
@@ -37,8 +52,10 @@ function prefersReducedMotion() {
 const ui = {
   flipped: false,
   strict: loadStrict(),
+  gloss: loadGloss(),
+  selected: null, // card tapped once, waiting for the second tap
 };
-let state = createBoard(THAI_WORDS);
+let state = null;
 let shareLink = '';
 
 // --- DOM refs ---
@@ -57,6 +74,7 @@ const $flipLabel     = document.getElementById('flipLabel');
 const $newGameBtn    = document.getElementById('newGameBtn');
 const $overlayNewBtn   = document.getElementById('overlayNewBtn');
 const $overlayCloseBtn = document.getElementById('overlayCloseBtn');
+const $overlayUndoBtn  = document.getElementById('overlayUndoBtn');
 const $overlay         = document.getElementById('overlay');
 const $overlayCard     = document.getElementById('overlayCard');
 const $overlayTitle    = document.getElementById('overlayTitle');
@@ -74,6 +92,9 @@ const $startBanner   = document.getElementById('startBanner');
 const $turnLive      = document.getElementById('turnLive');
 const $clueInput     = document.getElementById('clueInput');
 const $guessesInput  = document.getElementById('guessesInput');
+const $guessesLeft   = document.getElementById('guessesLeft');
+const $gameNo        = document.getElementById('gameNo');
+const $glossBtn      = document.getElementById('glossBtn');
 const $undoBtn       = document.getElementById('undoBtn');
 const $strictBtn     = document.getElementById('strictBtn');
 
@@ -107,7 +128,7 @@ function closeDialog(overlay, { restore = true } = {}) {
   }
 }
 
-function parseGuesses() {
+function parseClueNumber() {
   const v = $guessesInput.value;
   if (v === '') return null;
   const n = Number(v);
@@ -129,9 +150,15 @@ function turnLiveText() {
 }
 
 function newGame() {
-  state = createBoard(THAI_WORDS);
-  ui.flipped = false;
   clearClue();
+  showGame(createBoard(THAI_WORDS));
+}
+
+/** Put a new or saved game on screen, always with the key hidden. */
+function showGame(next) {
+  state = next;
+  ui.flipped = false;
+  ui.selected = null;
   closeDialog($shareOverlay, { restore: false });
   clearShare();
   closeDialog($overlay, { restore: false });
@@ -168,31 +195,37 @@ function renderBoard() {
   }
 }
 
+function wordLabel(i) {
+  return ui.gloss ? spokenLabel(state.words[i]) : state.words[i];
+}
+
 function applyCardVisual(cardEl, i) {
-  cardEl.classList.remove('red', 'blue', 'neutral', 'assassin', 'revealed');
+  cardEl.classList.remove('red', 'blue', 'neutral', 'assassin', 'revealed', 'selected');
   const mark = cardEl.querySelector('.team-mark');
   const revealed = state.revealed[i];
   if (revealed) {
     const color = state.key[i];
     cardEl.classList.add('revealed', color);
     cardEl.tabIndex = -1;
-    cardEl.setAttribute('aria-label', `${spokenLabel(state.words[i])} — ${COLOR_ARIA[color]} เปิดแล้ว`);
+    cardEl.setAttribute('aria-label', `${wordLabel(i)} — ${COLOR_ARIA[color]} เปิดแล้ว`);
     if (mark) {
       mark.textContent = COLOR_MARK[color];
       mark.hidden = false;
     }
   } else {
     cardEl.tabIndex = ui.flipped ? -1 : 0;
-    cardEl.setAttribute('aria-label', spokenLabel(state.words[i]));
+    const selected = ui.selected === i;
+    cardEl.classList.toggle('selected', selected);
+    cardEl.setAttribute('aria-label', wordLabel(i) + (selected ? ' — แตะอีกครั้งเพื่อเปิด' : ''));
     if (mark) {
-      mark.textContent = '';
-      mark.hidden = true;
+      mark.textContent = selected ? 'แตะซ้ำเพื่อเปิด' : '';
+      mark.hidden = !selected;
     }
   }
 }
 
 function keyCellLabel(i) {
-  const word = spokenLabel(state.words[i]);
+  const word = wordLabel(i);
   const team = COLOR_ARIA[state.key[i]] || '';
   if (state.revealed[i]) {
     const canUnmask = canUndo(state) && state.lastReveal?.index === i;
@@ -209,7 +242,7 @@ function applyKeyCellVisual(cell, i) {
   cell.setAttribute('aria-pressed', String(revealed));
   cell.setAttribute('aria-label', keyCellLabel(i));
   // Interactive while the key face is showing (or always focusable for a11y when flipped).
-  cell.tabIndex = ui.flipped && !state.gameOver ? 0 : -1;
+  cell.tabIndex = ui.flipped ? 0 : -1;
 }
 
 function attachKeyHandlers(cell, i) {
@@ -223,7 +256,7 @@ function attachKeyHandlers(cell, i) {
 }
 
 function onKeyCellActivate(i) {
-  if (!ui.flipped || state.gameOver) return;
+  if (!ui.flipped) return;
   if (state.revealed[i]) {
     if (canUndo(state) && state.lastReveal?.index === i) undoLastReveal();
     return;
@@ -274,14 +307,42 @@ function renderStatus() {
   $strictBtn.setAttribute('aria-pressed', String(ui.strict));
 
   $undoBtn.disabled = !canUndo(state);
+  $gameNo.textContent = 'เกม #' + gameNumber(state.words);
+  renderGuessesLeft();
+  saveGame();
+}
+
+function renderGuessesLeft() {
+  const number = parseClueNumber();
+  const left = guessesLeft(number, state.turnGuesses);
+  if (number === null) $guessesLeft.textContent = '';
+  else $guessesLeft.textContent = left === null ? 'ทายไม่จำกัด' : 'ทายได้อีก ' + left;
+}
+
+function selectCard(i) {
+  const before = ui.selected;
+  ui.selected = i;
+  for (const k of [before, i]) {
+    if (k !== null) applyCardVisual($board.children[k], k);
+  }
+  if (i !== null) {
+    $turnLive.textContent = 'เลือก ' + state.words[i] + ' แล้ว แตะอีกครั้งเพื่อเปิด';
+  }
+}
+
+/** First tap picks a card, second tap on the same card opens it. */
+function onCardActivate(i) {
+  if (state.gameOver || state.revealed[i]) return;
+  if (ui.selected === i) revealCard(i);
+  else selectCard(i);
 }
 
 function attachCardHandlers(cardEl, i) {
-  cardEl.addEventListener('click', () => revealCard(i));
+  cardEl.addEventListener('click', () => onCardActivate(i));
   cardEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      revealCard(i);
+      onCardActivate(i);
     }
   });
 }
@@ -290,14 +351,15 @@ function revealCard(i) {
   // Allow reveal from the front board or from the flipped key (spy marks a guess).
   if (state.gameOver || state.revealed[i]) return;
 
-  const guessesBefore = parseGuesses();
+  const numberBefore = $guessesInput.value;
   const clueBefore = $clueInput.value;
-  const result = applyReveal(state, i, { strict: ui.strict });
+  const result = applyReveal(state, i, { strict: ui.strict, clueNumber: parseClueNumber() });
   if (!result.applied) return;
+  selectCard(null);
 
   state = result.state;
   if (state.lastReveal) {
-    state.lastReveal = { ...state.lastReveal, guessesBefore, clueBefore };
+    state.lastReveal = { ...state.lastReveal, numberBefore, clueBefore };
   }
 
   const cardEl = $board.children[i];
@@ -310,15 +372,6 @@ function revealCard(i) {
   const keyCell = $keyGrid.children[i];
   if (keyCell) applyKeyCellVisual(keyCell, i);
 
-  if (result.color === state.lastReveal?.previousTurn && guessesBefore !== null && !state.gameOver) {
-    const next = Math.max(0, guessesBefore - 1);
-    $guessesInput.value = String(next);
-    if (next === 0 && ui.strict) {
-      state = { ...state, currentTurn: otherTeam(state.currentTurn) };
-      state.lastReveal = { ...state.lastReveal, endedTurn: true };
-    }
-  }
-
   if (state.lastReveal?.endedTurn) clearClue();
 
   // Refresh key labels (undo affordance on the last reveal) and status.
@@ -328,19 +381,22 @@ function revealCard(i) {
   renderStatus();
 
   if (state.gameOver) {
-    showVictory(state.winner, result.reason);
+    showVictory();
   }
 }
 
-function showVictory(winner, reason) {
+function showVictory() {
+  const { winner } = state;
   $overlayCard.classList.remove('red', 'blue');
   $overlayCard.classList.add(winner);
   $overlayTitle.textContent = winner === 'red' ? 'ทีมแดงชนะ' : 'ทีมน้ำเงินชนะ';
-  $overlaySub.textContent = reason || '';
+  $overlaySub.textContent = endReason(state) || '';
+  $overlayUndoBtn.hidden = !canUndo(state);
   openDialog($overlay);
 }
 
 function setFlipped(on) {
+  selectCard(null);
   ui.flipped = on;
   $boardStage.classList.toggle('flipped', on);
   $flipBtn.classList.toggle('active', on);
@@ -364,17 +420,28 @@ function setFlipped(on) {
 
 $flipBtn.addEventListener('click', () => setFlipped(!ui.flipped));
 
-$turnRedBtn.addEventListener('click', () => {
-  if (state.gameOver) return;
-  if (state.currentTurn !== 'red') clearClue();
-  state = { ...state, currentTurn: 'red' };
+function onTurnButton(team) {
+  const next = switchTurn(state, team);
+  if (next === state) return;
+  state = next;
+  clearClue();
+  selectCard(null);
   renderStatus();
+}
+$turnRedBtn.addEventListener('click', () => onTurnButton('red'));
+$turnBlueBtn.addEventListener('click', () => onTurnButton('blue'));
+
+$clueInput.addEventListener('input', saveGame);
+$guessesInput.addEventListener('input', () => {
+  renderGuessesLeft();
+  saveGame();
 });
-$turnBlueBtn.addEventListener('click', () => {
-  if (state.gameOver) return;
-  if (state.currentTurn !== 'blue') clearClue();
-  state = { ...state, currentTurn: 'blue' };
-  renderStatus();
+
+$glossBtn.addEventListener('click', () => {
+  ui.gloss = !ui.gloss;
+  applyGloss(ui.gloss, $glossBtn);
+  renderBoard();
+  renderKey();
 });
 
 $strictBtn.addEventListener('click', () => {
@@ -388,9 +455,9 @@ function undoLastReveal() {
   const snap = state.lastReveal;
   const index = snap.index;
   state = undoReveal(state);
+  selectCard(null);
   if (snap.clueBefore != null) $clueInput.value = snap.clueBefore;
-  if (snap.guessesBefore == null) $guessesInput.value = '';
-  else $guessesInput.value = String(snap.guessesBefore);
+  if (snap.numberBefore != null) $guessesInput.value = snap.numberBefore;
 
   const cardEl = $board.children[index];
   if (cardEl) applyCardVisual(cardEl, index);
@@ -406,12 +473,18 @@ function startFresh() {
   newGame();
 }
 $newGameBtn.addEventListener('click', () => {
-  if (!state.gameOver && state.revealed.some(Boolean)) {
+  if (!state.gameOver && state.shared) {
+    if (!confirm('เริ่มเกมใหม่? กุญแจที่สายลับเปิดไว้จะใช้ไม่ได้ ต้องสแกนใหม่')) return;
+  } else if (!state.gameOver && state.revealed.some(Boolean)) {
     if (!confirm('เริ่มเกมใหม่? การเล่นปัจจุบันจะหายไป')) return;
   }
   startFresh();
 });
 $overlayNewBtn.addEventListener('click', startFresh);
+$overlayUndoBtn.addEventListener('click', () => {
+  closeDialog($overlay);
+  undoLastReveal();
+});
 $overlayCloseBtn.addEventListener('click', () => closeDialog($overlay));
 
 function clearShare() {
@@ -445,6 +518,8 @@ function openShare() {
   shareLink = buildShareLink(code, { origin: location.origin, pathname: location.pathname });
   $shareCodeInput.value = code;
   renderShareQr(shareLink);
+  state = { ...state, shared: true };
+  saveGame();
   openDialog($shareOverlay);
 }
 
@@ -514,6 +589,16 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (ui.flipped) setFlipped(false);
+  else selectCard(null);
 });
 
-newGame();
+applyGloss(ui.gloss, $glossBtn);
+const saved = loadGame();
+if (saved) {
+  $clueInput.value = saved.clue.text;
+  $guessesInput.value = saved.clue.number;
+  showGame(saved.state);
+  if (state.gameOver) showVictory();
+} else {
+  newGame();
+}

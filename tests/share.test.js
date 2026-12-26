@@ -9,6 +9,7 @@ import {
   decodeGame,
   encodeGame,
   extractCode,
+  gameNumber,
 } from '../share.js';
 
 function mulberry32(seed) {
@@ -68,6 +69,23 @@ describe('encode / decode', () => {
       'QUERYCODE',
     );
     assert.equal(extractCode(''), '');
+  });
+});
+
+describe('gameNumber', () => {
+  it('is the same on both screens and says nothing about the colors', () => {
+    const payload = validPayload();
+    const number = gameNumber(payload.words);
+    assert.match(number, /^\d{4}$/);
+    assert.equal(gameNumber(decodeGame(encodeGame(payload)).words), number);
+  });
+
+  it('differs between boards', () => {
+    const numbers = new Set();
+    for (let seed = 1; seed <= 50; seed++) {
+      numbers.add(gameNumber(createBoard(thaiWords, mulberry32(seed)).words));
+    }
+    assert.ok(numbers.size >= 48);
   });
 });
 
